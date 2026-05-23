@@ -770,32 +770,142 @@ fn maximum_cycle_ratio(
     nodes: &[String],
     edges: &[LatencyGraphEdge],
 ) -> (f64, Vec<LatencyGraphEdge>) {
-    let mut best_ratio = 0.0;
-    let mut best_edges = Vec::new();
-    for start in nodes {
-        let mut stack = vec![(start.clone(), Vec::<LatencyGraphEdge>::new(), 0i32, 0i32)];
-        while let Some((node, path, cost, time)) = stack.pop() {
-            if path.len() > nodes.len() {
+    // Port of the Python VAL-based maximumCycleRatio implementation in facile.py.
+    // This avoids enumerating simple cycles, which is exponential on dense dependency graphs.
+    let node_index: BTreeMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.as_str(), index))
+        .collect();
+    let indexed_edges: Vec<&LatencyGraphEdge> = edges
+        .iter()
+        .filter(|edge| {
+            node_index.contains_key(edge.source.as_str())
+                && node_index.contains_key(edge.target.as_str())
+        })
+        .collect();
+    if indexed_edges.is_empty() {
+        return (0.0, Vec::new());
+    }
+
+    let mut distance = vec![i64::MAX as f64; nodes.len()];
+    let mut predecessor: Vec<Option<usize>> = vec![None; nodes.len()];
+    for (edge_index, edge) in indexed_edges.iter().enumerate() {
+        let source_index = node_index[edge.source.as_str()];
+        let edge_cost = -(edge.cost as f64);
+        if edge_cost < distance[source_index] {
+            distance[source_index] = edge_cost;
+            predecessor[source_index] = Some(edge_index);
+        }
+    }
+
+    fn find_ratio(
+        node_index: &BTreeMap<&str, usize>,
+        indexed_edges: &[&LatencyGraphEdge],
+        predecessor: &[Option<usize>],
+        mut ratio: f64,
+        node_count: usize,
+    ) -> (f64, Option<usize>) {
+        let mut visited = vec![None; node_count];
+        let mut handle = None;
+
+        for start_index in 0..node_count {
+            if visited[start_index].is_some() {
                 continue;
             }
-            for edge in edges.iter().filter(|edge| edge.source == node) {
-                let mut next_path = path.clone();
-                next_path.push(edge.clone());
-                let next_cost = cost + edge.cost;
-                let next_time = time + edge.time;
-                if edge.target == *start && next_time > 0 {
-                    let ratio = next_cost as f64 / next_time as f64;
-                    if ratio > best_ratio {
-                        best_ratio = ratio;
-                        best_edges = next_path.clone();
-                    }
-                } else if !path.iter().any(|path_edge| path_edge.source == edge.target) {
-                    stack.push((edge.target.clone(), next_path, next_cost, next_time));
+
+            let mut node = start_index;
+            loop {
+                visited[node] = Some(start_index);
+                let Some(edge_index) = predecessor[node] else {
+                    break;
+                };
+                node = node_index[indexed_edges[edge_index].target.as_str()];
+                if visited[node].is_some() {
+                    break;
+                }
+            }
+
+            if visited[node] != Some(start_index) {
+                continue;
+            }
+
+            let cycle_start = node;
+            let mut cycle_cost = 0;
+            let mut cycle_time = 0;
+            while let Some(edge_index) = predecessor[node] {
+                let edge = indexed_edges[edge_index];
+                cycle_cost -= edge.cost;
+                cycle_time += edge.time;
+                node = node_index[edge.target.as_str()];
+                if node == cycle_start {
+                    break;
+                }
+            }
+
+            if cycle_time > 0 {
+                let candidate = cycle_cost as f64 / cycle_time as f64;
+                if ratio > candidate {
+                    ratio = candidate;
+                    handle = Some(node);
                 }
             }
         }
+
+        (ratio, handle)
     }
-    (best_ratio, best_edges)
+
+    let eps = 0.01;
+    let initial_ratio = i64::MAX as f64;
+    let mut ratio = initial_ratio;
+    let mut edges_on_max_cycle = Vec::new();
+
+    loop {
+        let (next_ratio, handle) = find_ratio(
+            &node_index,
+            &indexed_edges,
+            &predecessor,
+            ratio,
+            nodes.len(),
+        );
+        ratio = next_ratio;
+
+        if let Some(handle) = handle {
+            edges_on_max_cycle.clear();
+            let mut node = handle;
+            loop {
+                let Some(edge_index) = predecessor[node] else {
+                    edges_on_max_cycle.clear();
+                    break;
+                };
+                let edge = indexed_edges[edge_index];
+                edges_on_max_cycle.push(edge.clone());
+                node = node_index[edge.target.as_str()];
+                if node == handle {
+                    break;
+                }
+            }
+        }
+
+        let mut changed = false;
+        for (edge_index, edge) in indexed_edges.iter().enumerate() {
+            let source_index = node_index[edge.source.as_str()];
+            let target_index = node_index[edge.target.as_str()];
+            let candidate = distance[target_index] - edge.cost as f64 - ratio * edge.time as f64;
+            if distance[source_index] > candidate + eps {
+                distance[source_index] = candidate;
+                predecessor[source_index] = Some(edge_index);
+                changed = true;
+            }
+        }
+
+        if !changed {
+            if ratio == initial_ratio {
+                return (0.0, Vec::new());
+            }
+            return (-ratio, edges_on_max_cycle);
+        }
+    }
 }
 
 fn lsd_unroll_count(entries: &[LsdUnrollEntry], n_uops: u32) -> u32 {
@@ -1014,5 +1124,37 @@ mod tests {
             .unwrap()
             .iter()
             .any(|edge| edge.target == "i3:RCX" && edge.cost == 5));
+    }
+
+    #[test]
+    fn maximum_latency_dense_dependency_graph_returns_without_enumerating_simple_cycles() {
+        let nodes = (0..11).map(|idx| format!("n{idx}")).collect::<Vec<_>>();
+        let mut graph = LatencyGraph {
+            nodes_for_instr: vec![nodes.clone()],
+            edges_for_node: BTreeMap::new(),
+        };
+
+        for source in &nodes {
+            for target in &nodes {
+                if source == target {
+                    continue;
+                }
+                graph
+                    .edges_for_node
+                    .entry(source.clone())
+                    .or_default()
+                    .push(LatencyGraphEdge {
+                        source: source.clone(),
+                        target: target.clone(),
+                        cost: 2,
+                        time: 1,
+                    });
+            }
+        }
+
+        assert_eq!(
+            compute_maximum_latency_for_graph(&graph).max_cycle_ratio,
+            2.0
+        );
     }
 }

@@ -787,6 +787,10 @@ fn maximum_cycle_ratio(
     if indexed_edges.is_empty() {
         return (0.0, Vec::new());
     }
+    debug_assert!(
+        !has_positive_cost_zero_time_cycle(nodes, &indexed_edges),
+        "maximum_cycle_ratio assumes positive-cost zero-time cycles were removed before VAL"
+    );
 
     let mut distance = vec![i64::MAX as f64; nodes.len()];
     let mut predecessor: Vec<Option<usize>> = vec![None; nodes.len()];
@@ -906,6 +910,42 @@ fn maximum_cycle_ratio(
             return (-ratio, edges_on_max_cycle);
         }
     }
+}
+
+#[cfg(debug_assertions)]
+fn has_positive_cost_zero_time_cycle(nodes: &[String], edges: &[&LatencyGraphEdge]) -> bool {
+    let zero_time_edges: Vec<LatencyGraphEdge> = edges
+        .iter()
+        .filter(|edge| edge.time == 0)
+        .map(|edge| (*edge).clone())
+        .collect();
+    if zero_time_edges.is_empty() {
+        return false;
+    }
+
+    let mut edges_for_node: BTreeMap<String, Vec<LatencyGraphEdge>> = BTreeMap::new();
+    for edge in zero_time_edges {
+        edges_for_node
+            .entry(edge.source.clone())
+            .or_default()
+            .push(edge);
+    }
+    let graph = LatencyGraph {
+        nodes_for_instr: vec![nodes.to_vec()],
+        edges_for_node,
+    };
+
+    find_strongly_connected_components(&graph)
+        .into_iter()
+        .any(|component| {
+            let component_set: BTreeSet<String> = component.iter().cloned().collect();
+            graph.edges_for_node.values().flatten().any(|edge| {
+                edge.cost > 0
+                    && component_set.contains(&edge.source)
+                    && component_set.contains(&edge.target)
+                    && (component.len() > 1 || edge.source == edge.target)
+            })
+        })
 }
 
 fn lsd_unroll_count(entries: &[LsdUnrollEntry], n_uops: u32) -> u32 {
@@ -1124,6 +1164,23 @@ mod tests {
             .unwrap()
             .iter()
             .any(|edge| edge.target == "i3:RCX" && edge.cost == 5));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(
+        expected = "maximum_cycle_ratio assumes positive-cost zero-time cycles were removed before VAL"
+    )]
+    fn maximum_cycle_ratio_debug_asserts_positive_cost_zero_time_cycle() {
+        let nodes = vec!["n0".to_string()];
+        let edges = vec![LatencyGraphEdge {
+            source: "n0".to_string(),
+            target: "n0".to_string(),
+            cost: 1,
+            time: 0,
+        }];
+
+        let _ = maximum_cycle_ratio(&nodes, &edges);
     }
 
     #[test]

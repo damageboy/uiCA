@@ -787,6 +787,7 @@ fn maximum_cycle_ratio(
     if indexed_edges.is_empty() {
         return (0.0, Vec::new());
     }
+    #[cfg(debug_assertions)]
     debug_assert!(
         !has_positive_cost_zero_time_cycle(nodes, &indexed_edges),
         "maximum_cycle_ratio assumes positive-cost zero-time cycles were removed before VAL"

@@ -4,10 +4,10 @@
 // - Record section stores fixed-width instruction records.
 // - Port section stores fixed-width port/count pairs referenced by record ranges.
 
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
+use std::sync::OnceLock;
 
 #[cfg(not(target_family = "wasm"))]
 use std::fs::File;
@@ -85,7 +85,7 @@ impl From<std::io::Error> for UiPackError {
 
 pub struct MappedUiPack {
     bytes: UiPackBytes,
-    header: OnceCell<UiPackHeader>,
+    header: OnceLock<UiPackHeader>,
 }
 
 pub struct MappedUiPackRuntime {
@@ -175,7 +175,7 @@ impl MappedUiPack {
             let mmap = unsafe { memmap2::MmapOptions::new().map(&file)? };
             let mapped = Self {
                 bytes: UiPackBytes::Mmap(mmap),
-                header: OnceCell::new(),
+                header: OnceLock::new(),
             };
             mapped.cache_header(verify_checksum)?;
             Ok(mapped)
@@ -190,7 +190,7 @@ impl MappedUiPack {
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
         let mapped = Self {
             bytes: UiPackBytes::Owned(bytes.into_boxed_slice()),
-            header: OnceCell::new(),
+            header: OnceLock::new(),
         };
         let _ = mapped.cache_header(false);
         mapped
@@ -206,7 +206,7 @@ impl MappedUiPack {
     ) -> Result<Self, UiPackError> {
         let mapped = Self {
             bytes: UiPackBytes::Owned(bytes.into_boxed_slice()),
-            header: OnceCell::new(),
+            header: OnceLock::new(),
         };
         mapped.cache_header(verify_checksum)?;
         Ok(mapped)

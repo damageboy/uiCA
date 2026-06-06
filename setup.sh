@@ -2,7 +2,7 @@
 
 git submodule update --init || exit 1
 cd XED-to-XML
-./mfile.py --opt=2 --no-encoder pymodule || exit 1
+uv run ./mfile.py --opt=2 --no-encoder pymodule || exit 1
 cp xed.* ..
 cd ..
 git submodule deinit -f --all
